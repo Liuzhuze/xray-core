@@ -2,6 +2,7 @@ package buf
 
 import (
 	"io"
+	"sync"
 
 	"github.com/xtls/xray-core/common/bytespool"
 	"github.com/xtls/xray-core/common/errors"
@@ -17,6 +18,11 @@ var ErrBufferFull = errors.New("buffer is full")
 
 var pool = bytespool.GetPool(Size)
 
+// bufferPool recycles Buffer structs to reduce GC pressure.
+var bufferPool = sync.Pool{
+	New: func() any { return new(Buffer) },
+}
+
 // ownership represents the data owner of the buffer.
 type ownership uint8
 
@@ -24,6 +30,7 @@ const (
 	managed ownership = iota
 	unmanaged
 	bytespools
+	pooledStruct // marks Buffer struct as heap-allocated from pool
 )
 
 // Buffer is a recyclable allocation of a byte array. Buffer.Release() recycles
@@ -46,9 +53,10 @@ func New() *Buffer {
 		buf = make([]byte, Size)
 	}
 
-	return &Buffer{
-		v: buf,
-	}
+	b := bufferPool.Get().(*Buffer)
+	b.v = buf
+	b.ownership = managed | pooledStruct
+	return b
 }
 
 // NewExisted creates a standard size Buffer with an existed bytearray, managed.
@@ -62,10 +70,11 @@ func NewExisted(b []byte) *Buffer {
 		b = b[:Size]
 	}
 
-	return &Buffer{
-		v:   b,
-		end: int32(oLen),
-	}
+	bptr := bufferPool.Get().(*Buffer)
+	bptr.v = b
+	bptr.end = int32(oLen)
+	bptr.ownership = managed | pooledStruct
+	return bptr
 }
 
 // FromBytes creates a Buffer with an existed bytearray, unmanaged.
@@ -94,10 +103,10 @@ func StackNew() Buffer {
 
 // NewWithSize creates a Buffer with 0 length and capacity with at least the given size, bytespool's.
 func NewWithSize(size int32) *Buffer {
-	return &Buffer{
-		v:         bytespool.Alloc(size),
-		ownership: bytespools,
-	}
+	b := bufferPool.Get().(*Buffer)
+	b.v = bytespool.Alloc(size)
+	b.ownership = bytespools | pooledStruct
+	return b
 }
 
 // Release recycles the buffer into an internal buffer pool.
@@ -108,9 +117,9 @@ func (b *Buffer) Release() {
 
 	p := b.v
 	b.v = nil
-	b.Clear()
 
-	switch b.ownership {
+	dataOwnership := b.ownership &^ pooledStruct
+	switch dataOwnership {
 	case managed:
 		if cap(p) == Size {
 			pool.Put(p)
@@ -118,7 +127,16 @@ func (b *Buffer) Release() {
 	case bytespools:
 		bytespool.Free(p)
 	}
+
+	isPooled := b.ownership&pooledStruct != 0
+	b.start = 0
+	b.end = 0
+	b.ownership = 0
 	b.UDP = nil
+
+	if isPooled {
+		bufferPool.Put(b)
+	}
 }
 
 // Clear clears the content of the buffer, results an empty buffer with
