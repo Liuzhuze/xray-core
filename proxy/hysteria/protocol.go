@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/apernet/quic-go/quicvarint"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/transport/internet/hysteria"
 )
@@ -219,7 +220,7 @@ func ParseUDPMessage(msg []byte) (*UDPMessage, error) {
 		FragCount: msg[7],
 	}
 	r := &byteSliceReader{b: msg, o: 8}
-	lAddr, err := ReadVarInt(r)
+	lAddr, err := quicvarint.Read(r)
 	if err != nil {
 		return nil, err
 	}
